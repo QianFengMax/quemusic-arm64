@@ -13,7 +13,6 @@ on:
 
 jobs:
   build-linux-arm64:
-    # 使用 x86_64 runner 进行交叉编译
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -27,38 +26,50 @@ jobs:
       - name: Install system dependencies and cross-compilation tools
         run: |
           sudo apt-get update
+          # 安装交叉编译工具链（正确的包名）
           sudo apt-get install -y \
-            # ARM64 交叉编译工具链
-            g++-aarch64-linux-gnu \
             gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
-            # ARM64 系统库（用于链接）
-            libxcb1-dev:aarch64 \
-            libxcb-icccm4-dev:aarch64 \
-            libxcb-keysyms1-dev:aarch64 \
-            libxcb-image0-dev:aarch64 \
-            libxcb-shm0-dev:aarch64 \
-            libxcb-util-dev:aarch64 \
-            libxcb-cursor-dev:aarch64 \
-            libxcb-randr0-dev:aarch64 \
-            libxcb-shape0-dev:aarch64 \
-            libxcb-xinerama0-dev:aarch64 \
-            libxcb-xkb-dev:aarch64 \
-            libxkbcommon-dev:aarch64 \
-            libxkbcommon-x11-dev:aarch64 \
-            libgl1-mesa-dev:aarch64 \
-            libpulse-dev:aarch64 \
             # 构建工具
             libfuse2 ninja-build wget file cmake \
-            # 用于交叉编译的 Qt 依赖
-            libgl-dev:aarch64 \
-            libegl-dev:aarch64 \
-            libgles-dev:aarch64
-          # 添加 ARM64 库路径
-          echo "/usr/aarch64-linux-gnu/lib" >> /etc/ld.so.conf.d/aarch64.conf
-          ldconfig
+            pkg-config-aarch64-linux-gnu \
+            # ARM64 系统库（用于链接）
+            libxcb1-dev:arm64 \
+            libxcb-icccm4-dev:arm64 \
+            libxcb-keysyms1-dev:arm64 \
+            libxcb-image0-dev:arm64 \
+            libxcb-shm0-dev:arm64 \
+            libxcb-util-dev:arm64 \
+            libxcb-cursor-dev:arm64 \
+            libxcb-randr0-dev:arm64 \
+            libxcb-shape0-dev:arm64 \
+            libxcb-xinerama0-dev:arm64 \
+            libxcb-xkb-dev:arm64 \
+            libxkbcommon-dev:arm64 \
+            libxkbcommon-x11-dev:arm64 \
+            libgl1-mesa-dev:arm64 \
+            libpulse-dev:arm64 \
+            libgl-dev:arm64 \
+            libegl-dev:arm64 \
+            libgles-dev:arm64
 
-      - name: Install Qt 6.9.3 (x86_64 host tools)
+      - name: Add ARM64 architecture and install Qt ARM64 libraries
+        run: |
+          # 添加 arm64 架构支持
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update
+          # 安装 ARM64 版本的 Qt 6 库
+          sudo apt-get install -y \
+            qt6-base-dev:arm64 \
+            qt6-multimedia-dev:arm64 \
+            qt6-shadertools-dev:arm64 \
+            qt6-5compat-dev:arm64 \
+            qt6-declarative-dev:arm64 \
+            qt6-tools-dev:arm64 \
+            qt6-tools-dev-tools:arm64
+
+      - name: Install Qt 6.9.3 host tools (x86_64)
         run: |
           python3 -m pip install aqtinstall
           # 安装 x86_64 版本的 Qt（包含 qmake、moc 等主机工具）
@@ -66,35 +77,6 @@ jobs:
             -O "$HOME/Qt" \
             -m qtmultimedia qtshadertools qt5compat
           echo "$HOME/Qt/6.9.3/gcc_64/bin" >> "$GITHUB_PATH"
-
-      - name: Setup ARM64 sysroot
-        run: |
-          # 创建 sysroot 目录
-          mkdir -p $HOME/sysroot/usr/lib/aarch64-linux-gnu
-          mkdir -p $HOME/sysroot/usr/include
-          # 复制 ARM64 系统库到 sysroot
-          cp -r /usr/lib/aarch64-linux-gnu/* $HOME/sysroot/usr/lib/aarch64-linux-gnu/ 2>/dev/null || true
-          cp -r /usr/include/* $HOME/sysroot/usr/include/ 2>/dev/null || true
-          # 复制 Qt 的 ARM64 库（我们需要从 ARM64 系统获取）
-          # 这里我们使用 sysroot 中的 Qt
-
-      - name: Install Qt ARM64 libraries from system
-        run: |
-          # 在交叉编译环境中，我们需要 ARM64 的 Qt 库
-          # 由于 Ubuntu 24.04 仓库有 Qt 6，我们安装 ARM64 版本的 Qt 库
-          sudo dpkg --add-architecture arm64
-          sudo apt-get update
-          sudo apt-get install -y \
-            qt6-base-dev:arm64 \
-            qt6-multimedia-dev:arm64 \
-            qt6-shadertools-dev:arm64 \
-            qt6-5compat-dev:arm64 \
-            qt6-declarative-dev:arm64 \
-            qt6-tools-dev:arm64
-          # 创建 Qt ARM64 库的符号链接
-          mkdir -p $HOME/Qt/6.9.3/arm64
-          ln -s /usr/lib/aarch64-linux-gnu/qt6 $HOME/Qt/6.9.3/arm64/lib
-          ln -s /usr/include/aarch64-linux-gnu/qt6 $HOME/Qt/6.9.3/arm64/include
 
       - name: Create cross-compilation toolchain file
         run: |
@@ -127,7 +109,6 @@ jobs:
           
           # Qt 相关设置
           set(QT_HOST_PATH "$ENV{HOME}/Qt/6.9.3/gcc_64")
-          set(QT_HOST_CMAKE_PATH "${QT_HOST_PATH}/lib/cmake")
           set(CMAKE_PREFIX_PATH 
               "/usr/lib/aarch64-linux-gnu/cmake/Qt6"
               "/usr/lib/aarch64-linux-gnu/cmake"
@@ -135,11 +116,13 @@ jobs:
           
           # 设置 Qt 的交叉编译选项
           set(QT_QMAKE_EXECUTABLE "$ENV{HOME}/Qt/6.9.3/gcc_64/bin/qmake")
-          set(QT_CROSS_COMPILE TRUE)
           
           # 编译选项
           set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=armv8-a -mtune=cortex-a72")
           set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu")
+          
+          # 禁用 Qt 的自动检测，强制使用交叉编译模式
+          set(QT_CROSS_COMPILE TRUE)
           EOF
 
       - name: Configure (CMake) for cross-compilation
