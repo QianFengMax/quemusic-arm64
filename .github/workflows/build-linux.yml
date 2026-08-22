@@ -1,4 +1,4 @@
-name: Build Linux AppImage
+name: Build Linux AppImage (ARM64)
 
 on:
   workflow_dispatch:
@@ -12,10 +12,11 @@ on:
       - "v*"
 
 jobs:
-  build-linux:
-    runs-on: ubuntu-latest
+  build-linux-arm64:
+    # 1. 关键修改：使用 GitHub 官方 ARM64 Runner
+    runs-on: ubuntu-24.04-arm
     permissions:
-        contents: write   # 仅这个 job 获得创建 Release 的权限
+        contents: write
     steps:
       - name: Checkout with submodules
         uses: actions/checkout@v4
@@ -34,12 +35,13 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libgl1-mesa-dev libfuse2 ninja-build wget file \
             libpulse-dev libpulse0
-          ls -la /usr/lib/x86_64-linux-gnu/libpulse*
+          ls -la /usr/lib/aarch64-linux-gnu/libpulse*
 
-      - name: Install Qt 6.9.3 (aqtinstall)
+      - name: Install Qt 6.9.3 for ARM64 (aqtinstall)
         run: |
           python3 -m pip install --break-system-packages aqtinstall
-          python3 -m aqt install-qt linux desktop 6.9.3 linux_gcc_64 \
+          # 2. 关键修改：指定架构为 linux_arm64
+          python3 -m aqt install-qt linux desktop 6.9.3 linux_arm64 \
             -O "$HOME/Qt" \
             -m qtmultimedia qtshadertools qt5compat
           echo "$HOME/Qt/6.9.3/gcc_64/bin" >> "$GITHUB_PATH"
@@ -56,9 +58,10 @@ jobs:
 
       - name: Download linuxdeploy tools
         run: |
-          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
-          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+          # 3. 关键修改：下载 ARM64 版本的 linuxdeploy
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-aarch64.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-aarch64.AppImage
+          chmod +x linuxdeploy-aarch64.AppImage linuxdeploy-plugin-qt-aarch64.AppImage
 
       - name: Package AppImage
         run: |
@@ -72,23 +75,23 @@ jobs:
           cp packaging/QueMusic.desktop AppDir/usr/share/applications/
           cp resources/icon.png \
             AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png
-          ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run \
+          # 4. 关键修改：使用 ARM64 版本的 linuxdeploy 工具
+          ./linuxdeploy-aarch64.AppImage --appimage-extract-and-run \
             --appdir AppDir \
             --executable build/bin/QueMusic \
             --desktop-file AppDir/usr/share/applications/QueMusic.desktop \
             --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png \
             --plugin qt \
             --output appimage
-          mv QueMusic-*.AppImage QueMusic-x86_64.AppImage 2>/dev/null || true
+          mv QueMusic-*.AppImage QueMusic-arm64.AppImage 2>/dev/null || true
           ls -la QueMusic-*.AppImage
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QueMusic-x86_64.AppImage
-          path: QueMusic-x86_64.AppImage
+          name: QueMusic-arm64.AppImage
+          path: QueMusic-arm64.AppImage
 
-      # ========== 新增：检查手动输入的 tag 是否已存在 ==========
       - name: Check if release tag already exists (manual trigger only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
         env:
@@ -101,12 +104,10 @@ jobs:
           fi
           echo "✅ Tag '$TAG' is available."
 
-      # ========== 创建 Release 并上传 AppImage ==========
       - name: Create Release and upload AppImage
         if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.event.inputs.release_tag }}
-          files: QueMusic-x86_64.AppImage
-          # 不设置 body 和 name，Release 标题默认取 tag 名，正文为空
+          files: QueMusic-arm64.AppImage
           generate_release_notes: false
