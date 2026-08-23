@@ -13,7 +13,7 @@ on:
 
 jobs:
   build-linux-arm64:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
     steps:
@@ -23,115 +23,23 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Install system dependencies and cross-compilation tools
+      - name: Install dependencies (ARM64 native)
         run: |
           sudo apt-get update
-          # 安装交叉编译工具链（正确的包名）
-          sudo apt-get install -y \
-            gcc-aarch64-linux-gnu \
-            g++-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu \
-            # 构建工具
-            libfuse2 ninja-build wget file cmake \
-            pkg-config-aarch64-linux-gnu \
-            # ARM64 系统库（用于链接）
-            libxcb1-dev:arm64 \
-            libxcb-icccm4-dev:arm64 \
-            libxcb-keysyms1-dev:arm64 \
-            libxcb-image0-dev:arm64 \
-            libxcb-shm0-dev:arm64 \
-            libxcb-util-dev:arm64 \
-            libxcb-cursor-dev:arm64 \
-            libxcb-randr0-dev:arm64 \
-            libxcb-shape0-dev:arm64 \
-            libxcb-xinerama0-dev:arm64 \
-            libxcb-xkb-dev:arm64 \
-            libxkbcommon-dev:arm64 \
-            libxkbcommon-x11-dev:arm64 \
-            libgl1-mesa-dev:arm64 \
-            libpulse-dev:arm64 \
-            libgl-dev:arm64 \
-            libegl-dev:arm64 \
-            libgles-dev:arm64
+          sudo apt-get install -y cmake ninja-build wget file libfuse2t64
+          sudo apt-get install -y qt6-base-dev qt6-multimedia-dev
+          sudo apt-get install -y qt6-shadertools-dev qt6-5compat-dev
+          sudo apt-get install -y qt6-declarative-dev qt6-tools-dev
+          sudo apt-get install -y libxcb1-dev libxcb-icccm4-dev libxcb-keysyms1-dev
+          sudo apt-get install -y libxcb-image0-dev libxcb-shm0-dev libxcb-util-dev
+          sudo apt-get install -y libxcb-cursor-dev libxcb-randr0-dev
+          sudo apt-get install -y libxcb-shape0-dev libxcb-xinerama0-dev libxcb-xkb-dev
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev
+          sudo apt-get install -y libgl1-mesa-dev libpulse-dev
 
-      - name: Add ARM64 architecture and install Qt ARM64 libraries
+      - name: Configure (CMake)
         run: |
-          # 添加 arm64 架构支持
-          sudo dpkg --add-architecture arm64
-          sudo apt-get update
-          # 安装 ARM64 版本的 Qt 6 库
-          sudo apt-get install -y \
-            qt6-base-dev:arm64 \
-            qt6-multimedia-dev:arm64 \
-            qt6-shadertools-dev:arm64 \
-            qt6-5compat-dev:arm64 \
-            qt6-declarative-dev:arm64 \
-            qt6-tools-dev:arm64 \
-            qt6-tools-dev-tools:arm64
-
-      - name: Install Qt 6.9.3 host tools (x86_64)
-        run: |
-          python3 -m pip install aqtinstall
-          # 安装 x86_64 版本的 Qt（包含 qmake、moc 等主机工具）
-          python3 -m aqt install-qt linux desktop 6.9.3 linux_gcc_64 \
-            -O "$HOME/Qt" \
-            -m qtmultimedia qtshadertools qt5compat
-          echo "$HOME/Qt/6.9.3/gcc_64/bin" >> "$GITHUB_PATH"
-
-      - name: Create cross-compilation toolchain file
-        run: |
-          cat > toolchain-arm64.cmake << 'EOF'
-          # 交叉编译工具链配置
-          set(CMAKE_SYSTEM_NAME Linux)
-          set(CMAKE_SYSTEM_PROCESSOR aarch64)
-          
-          # 指定交叉编译工具
-          set(CMAKE_C_COMPILER aarch64-linux-gnu-gcc)
-          set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
-          set(CMAKE_AR aarch64-linux-gnu-ar)
-          set(CMAKE_LINKER aarch64-linux-gnu-ld)
-          set(CMAKE_OBJCOPY aarch64-linux-gnu-objcopy)
-          set(CMAKE_STRIP aarch64-linux-gnu-strip)
-          
-          # 设置 sysroot
-          set(CMAKE_SYSROOT /usr/aarch64-linux-gnu)
-          
-          # 搜索路径设置
-          set(CMAKE_FIND_ROOT_PATH 
-              /usr/aarch64-linux-gnu
-              /usr/lib/aarch64-linux-gnu
-              /usr/include/aarch64-linux-gnu
-          )
-          set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-          set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-          
-          # Qt 相关设置
-          set(QT_HOST_PATH "$ENV{HOME}/Qt/6.9.3/gcc_64")
-          set(CMAKE_PREFIX_PATH 
-              "/usr/lib/aarch64-linux-gnu/cmake/Qt6"
-              "/usr/lib/aarch64-linux-gnu/cmake"
-          )
-          
-          # 设置 Qt 的交叉编译选项
-          set(QT_QMAKE_EXECUTABLE "$ENV{HOME}/Qt/6.9.3/gcc_64/bin/qmake")
-          
-          # 编译选项
-          set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=armv8-a -mtune=cortex-a72")
-          set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-rpath-link,/usr/lib/aarch64-linux-gnu")
-          
-          # 禁用 Qt 的自动检测，强制使用交叉编译模式
-          set(QT_CROSS_COMPILE TRUE)
-          EOF
-
-      - name: Configure (CMake) for cross-compilation
-        run: |
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE=toolchain-arm64.cmake \
-            -DCMAKE_PREFIX_PATH="/usr/lib/aarch64-linux-gnu/cmake/Qt6" \
-            -DQT_HOST_PATH="$HOME/Qt/6.9.3/gcc_64"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: |
@@ -145,16 +53,14 @@ jobs:
 
       - name: Package AppImage
         run: |
-          export QMAKE="/usr/lib/aarch64-linux-gnu/qt6/bin/qmake"
+          export QMAKE=/usr/lib/aarch64-linux-gnu/qt6/bin/qmake
           export QML_SOURCES_PATHS="$(pwd)"
           export EXTRA_QT_MODULES="multimedia;sql;shadertools"
           export QT_QPA_PLATFORM=minimal
           mkdir -p AppDir/usr/share/applications
           mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
           cp packaging/QueMusic.desktop AppDir/usr/share/applications/
-          cp resources/icon.png \
-            AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png
-          # 使用 ARM64 版本的 linuxdeploy 工具
+          cp resources/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png
           ./linuxdeploy-aarch64.AppImage --appimage-extract-and-run \
             --appdir AppDir \
             --executable build/bin/QueMusic \
@@ -170,18 +76,6 @@ jobs:
         with:
           name: QueMusic-arm64.AppImage
           path: QueMusic-arm64.AppImage
-
-      - name: Check if release tag already exists (manual trigger only)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ github.event.inputs.release_tag }}"
-          if gh release view "$TAG" &>/dev/null; then
-            echo "❌ Error: Release tag '$TAG' already exists. Please choose a different tag."
-            exit 1
-          fi
-          echo "✅ Tag '$TAG' is available."
 
       - name: Create Release and upload AppImage
         if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != ''
