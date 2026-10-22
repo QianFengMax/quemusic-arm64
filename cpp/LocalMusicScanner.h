@@ -36,6 +36,7 @@ public:
     QString folder;
     QStringList nameFilters;
     bool showDirs = false;
+    int maxDepth = 1;   // 扫描深度：1 = 仅当前文件夹，>1 = 向下递归到该层，<=0 = 不限
     int sortField = 0;
     bool sortReversed = false;
     QString cacheDir;
@@ -73,6 +74,7 @@ class LocalMusicScanner : public QAbstractListModel
     Q_PROPERTY(QUrl folder READ folder WRITE setFolder NOTIFY folderChanged FINAL)
     Q_PROPERTY(QStringList nameFilters READ nameFilters WRITE setNameFilters NOTIFY nameFiltersChanged FINAL)
     Q_PROPERTY(bool showDirs READ showDirs WRITE setShowDirs NOTIFY showDirsChanged FINAL)
+    Q_PROPERTY(int maxDepth READ maxDepth WRITE setMaxDepth NOTIFY maxDepthChanged FINAL)
     Q_PROPERTY(int sortField READ sortField WRITE setSortField NOTIFY sortFieldChanged FINAL)
     Q_PROPERTY(bool sortReversed READ sortReversed WRITE setSortReversed NOTIFY sortReversedChanged FINAL)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged FINAL)
@@ -122,6 +124,8 @@ public:
     void setNameFilters(const QStringList &filters);
     bool showDirs() const { return m_showDirs; }
     void setShowDirs(bool v);
+    int maxDepth() const { return m_maxDepth; }
+    void setMaxDepth(int v);
     int sortField() const { return m_sortField; }
     void setSortField(int v);
     bool sortReversed() const { return m_sortReversed; }
@@ -133,6 +137,7 @@ signals:
     void folderChanged();
     void nameFiltersChanged();
     void showDirsChanged();
+    void maxDepthChanged();
     void sortFieldChanged();
     void sortReversedChanged();
     void scanningChanged();
@@ -165,6 +170,7 @@ private:
     QUrl m_folder;
     QStringList m_nameFilters;
     bool m_showDirs = false;
+    int m_maxDepth = 1;
     int m_sortField = 0;
     bool m_sortReversed = false;
     bool m_scanning = false;

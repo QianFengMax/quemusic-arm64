@@ -45,7 +45,26 @@ void LocalScanWorker::run()
     QDir::Filters filters = QDir::Files | QDir::NoDotAndDotDot;
     if (showDirs)
         filters |= QDir::Dirs;
-    QDirIterator it(dir.absolutePath(), nameFilters, filters, QDirIterator::NoIteratorFlags);
+    // 遍历深度：1 = 仅当前文件夹（保持旧行为）；>1 = 向下递归到第 N 层；<=0 = 不限层数
+    const int maxDepth = this->maxDepth;
+    const bool recursive = maxDepth != 1;
+    QDirIterator::IteratorFlags itFlags = recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
+    QDirIterator it(dir.absolutePath(), nameFilters, filters, itFlags);
+
+    // 限制递归深度：QDirIterator::Subdirectories 会无限制地下钻，这里用自定义过滤深度
+    // 记录每个目录项相对于起始目录的层数（基于绝对路径分隔符计数）。
+    const QString rootPath = dir.absolutePath();
+    const auto pathDepth = [&rootPath](const QString &abs) {
+        if (!abs.startsWith(rootPath))
+            return 0;
+        const int baseLen = rootPath.endsWith(QLatin1Char('/')) ? rootPath.size() : rootPath.size() + 1;
+        int d = 0;
+        for (int i = baseLen; i < abs.size(); ++i)
+            if (abs.at(i) == QLatin1Char('/'))
+                ++d;
+        return d;
+    };
+
     QList<LocalFileEntry> list;
     list.reserve(1024);
     int reported = 0;
@@ -55,6 +74,9 @@ void LocalScanWorker::run()
             return;
         it.next();
         const QFileInfo fi = it.fileInfo();
+        // 深度超过限制的（仅限递归模式）跳过；子目录不作为音乐项
+        if (recursive && (fi.isDir() || pathDepth(fi.absoluteFilePath()) >= maxDepth))
+            continue;
         LocalFileEntry e;
         e.name = fi.fileName();
         e.path = fi.absoluteFilePath();
@@ -326,6 +348,16 @@ void LocalMusicScanner::setShowDirs(bool v)
         startScan();
 }
 
+void LocalMusicScanner::setMaxDepth(int v)
+{
+    if (m_maxDepth == v)
+        return;
+    m_maxDepth = v;
+    emit maxDepthChanged();
+    if (!m_folder.isEmpty())
+        startScan();
+}
+
 void LocalMusicScanner::setSortField(int v)
 {
     if (m_sortField == v)
@@ -366,6 +398,7 @@ void LocalMusicScanner::startScan()
     m_worker->folder = m_folder.toLocalFile();
     m_worker->nameFilters = m_nameFilters;
     m_worker->showDirs = m_showDirs;
+    m_worker->maxDepth = m_maxDepth;
     m_worker->sortField = m_sortField;
     m_worker->sortReversed = m_sortReversed;
     // 与库里其它封面同目录（DbService 回退时也一致）

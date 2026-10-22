@@ -605,6 +605,7 @@ Item {
                     id: localFileModel
                     nameFilters: ["*.mp3","*.wav","*.aac","*.flac","*.ogg","*.eac3","*.wma","*.ac3","*.alac","*.mkv","*.wmv","*.avi","*.mpeg4","*.m4a"]
                     showDirs: false
+                    maxDepth: Config.localScanDepth
                     sortField: filePage.localSortField
                     sortReversed: filePage.localSortReversed
                     onScanFinished: function(count) {

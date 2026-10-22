@@ -985,6 +985,23 @@ Item {
                         }
 
                         SettingItemCard {
+                            label: "本地扫描深度"
+                            tip: "扫描本地文件夹时递归的层数。1 = 仅当前文件夹（默认）；2~10 = 向下递归对应层数，自动包含子文件夹中的音乐"
+                            controlItem: QSlider {
+                                anchors.fill: parent
+                                from: 1
+                                to: 10
+                                stepSize: 1
+                                leftText: true
+                                valueText: value === 1 ? "仅当前文件夹" : "递归+" + (value - 1) + "层"
+                                value: Config.localScanDepth
+                                onMoved: {
+                                    Config.localScanDepth = value
+                                }
+                            }
+                        }
+
+                        SettingItemCard {
                             label: "下载目录"
                             tip: "设置音乐文件默认下载的目录"
                             controlItem: QButton {

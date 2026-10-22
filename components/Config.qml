@@ -43,6 +43,7 @@ Settings {
 
     // 媒体
     property string downloadFolder: ""
+    property int localScanDepth: 1         // 本地文件夹扫描深度（1 = 仅当前文件夹）
     property int scanTime: 15              // 自动扫描更新间隔
     property string cacheUrl: ""
     property string dataUrl: ""
