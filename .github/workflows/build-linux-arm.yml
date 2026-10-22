@@ -1,0 +1,487 @@
+name: Build Linux AppImage (arm64)
+
+# 与 build-linux.yml 一一对应，只把「架构相关」的部分换成 arm64：
+#   runner          ubuntu-24.04-arm
+#   Qt              6.10.3 / linux_gcc_arm64（安装目录 gcc_arm64）
+#   linuxdeploy     linuxdeploy-aarch64.AppImage
+#   产物            QueMusic-aarch64.AppImage
+# AppImage 的架构由「运行构建的机器 CPU」决定，所以这里必须用原生 arm64 runner，
+# 不是交叉编译（Qt 的 arm64 包里的 moc/rcc/qmlcachegen 等 host 工具本身也是 arm64，
+#  x86 主机跑不了，交叉编译反而更麻烦）。
+
+on:
+  # 手动触发只产出 artifact，不发 Release（与 build-macos.yml 一致）
+  workflow_dispatch:
+  # 打 tag 时自动构建，并挂到对应 tag 的 Release 上
+  push:
+    tags:
+      - "v*"
+  # 给「一键发布」流程（release.yml）复用
+  workflow_call:
+
+jobs:
+  build-linux-arm:
+    # GitHub 为「公开仓库」免费提供的原生 arm64 runner。
+    # 私有仓库需要付费计划，或改用 self-hosted / QEMU 模拟。
+    # 若需要更宽的 glibc 兼容（ARM 发行版普遍偏旧，如树莓派 OS），可换成 ubuntu-22.04-arm。
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          ref: feat/local-scan-depth
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb1-dev libxcb-icccm4-dev libxcb-keysyms1-dev \
+            libxcb-image0-dev libxcb-shm0-dev libxcb-util-dev \
+            libxcb-cursor0 libxcb-cursor-dev libxcb-randr0-dev \
+            libxcb-shape0-dev libxcb-xinerama0-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libfuse2 ninja-build wget file \
+            libpulse-dev libpulse0 \
+            extra-cmake-modules libx11-dev \
+            libwayland-dev libwayland-bin wayland-protocols \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
+          # 说明（与 x86 版一致）：
+          #   - 不装 qt6-wayland / fcitx5-frontend-qt6：那是「系统 Qt」的插件，与本项目
+          #     aqt 安装的 Qt 6.10.3 ABI 不匹配，相应插件都用同一份 Qt 自行编译
+          #   - extra-cmake-modules(ECM) / libx11-dev / libwayland-* 是编译 fcitx5-qt 所需：
+          #     fcitx5-qt 默认开启 ENABLE_QT6_WAYLAND_WORKAROUND，会 find_package(Qt6 ... WaylandClient)，
+          #     而 Qt6WaylandClient 在配置期又要 find_package(Wayland)（由 ECM 提供）
+          #   - libavcodec/libavformat/libavutil/libswresample 是音频后端的解码层：
+          #     Linux 上 CMake 用 pkg-config 找它们，缺了会在配置阶段直接 FATAL_ERROR
+          #   - 以上依赖在 arm64 的 Ubuntu 仓库里都有对应包
+
+      - name: Install Qt 6.10.3 (aqtinstall, arm64)
+        run: |
+          python3 -m pip install --break-system-packages aqtinstall
+          # host 必须是 linux_arm64！aqt 的 host=linux 对应的是 linux_x64 仓库，
+          # 拿 linux_gcc_arm64 去那里找包只会报
+          #   "The packages ['qt5compat', 'qt_base', ...] were not found while parsing XML"。
+          # 官方对应关系：linux_arm64 + desktop → 架构 linux_gcc_arm64，
+          # 包落在 download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6103/，
+          # 解压到 $HOME/Qt/6.10.3/gcc_arm64。
+          python3 -m aqt install-qt linux_arm64 desktop 6.10.3 linux_gcc_arm64 \
+            -O "$HOME/Qt" \
+            -m qtmultimedia qtshadertools qt5compat
+          echo "$HOME/Qt/6.10.3/gcc_arm64/bin" >> "$GITHUB_PATH"
+
+      - name: Sanity check Qt installation（Wayland / OpenGL / FFmpeg）
+        run: |
+          set -euo pipefail
+          QTDIR="$HOME/Qt/6.10.3/gcc_arm64"
+          FAIL=0
+          has_glob() {
+            local hits desc mode
+            hits="$(ls -1d $1 2>/dev/null || true)"
+            desc="$2"; mode="${3:-required}"
+            if [ -n "$hits" ]; then
+              echo "✅ $desc"
+              echo "$hits" | sed 's/^/       /'
+            elif [ "$mode" = "optional" ]; then
+              echo "⚠️  $desc（可选，本版本未提供；无匹配: $1）"
+            else
+              echo "❌ $desc（无匹配: $1）"; FAIL=1
+            fi
+          }
+
+          has_glob "$QTDIR/plugins/platforms/libqwayland*.so"                      "Wayland QPA 平台插件"
+          has_glob "$QTDIR/plugins/wayland-shell-integration/libxdg-shell.so"       "Wayland shell 集成 (xdg-shell)"
+          has_glob "$QTDIR/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so" "Wayland 客户端 EGL 缓冲集成"
+          has_glob "$QTDIR/lib/libQt6WaylandClient.so.6"                           "libQt6WaylandClient"
+          has_glob "$QTDIR/lib/libQt6OpenGL.so.6"                                  "libQt6OpenGL"
+          has_glob "$QTDIR/plugins/xcbglintegrations/libqxcb-glx-integration.so"   "X11/XWayland GLX 集成"
+
+          # 音频后端解码层。默认走系统开发包（pkg-config）——AppImage 流程不开
+          # QUEMUSIC_FFMPEG_USE_QT，所以这里以 pkg-config 为准；Qt 自带的那套 7.1.3
+          # 只在显式 -DQUEMUSIC_FFMPEG_USE_QT=ON 时才被采用（tar 便携包流程那样）。
+          if pkg-config --exists libavcodec; then
+            for m in libavcodec libavformat libavutil libswresample; do
+              if pkg-config --exists "$m"; then
+                echo "✅ pkg-config 找到 $m $(pkg-config --modversion "$m")"
+              else
+                echo "❌ pkg-config 找不到 $m（缺 libavcodec-dev/libavformat-dev/libavutil-dev/libswresample-dev）"
+                FAIL=1
+              fi
+            done
+          elif [ -e "$QTDIR/lib/libavcodec.so.61" ]; then
+            echo "⚠️  没有 libav* 开发包，但 Qt 自带 libavcodec.so.61；"
+            echo "    这种情况需要配置时加 -DQUEMUSIC_FFMPEG_USE_QT=ON 才会用它。"
+          else
+            echo "❌ 既没有 libav*-dev（pkg-config），Qt 也没带 libavcodec.so.61"
+            FAIL=1
+          fi
+
+          [ "$FAIL" -eq 0 ] || {
+            echo "::group::plugins/platforms 实际内容"
+            ls -l "$QTDIR/plugins/platforms" 2>/dev/null || true
+            echo "::endgroup::"
+            echo "::error::Qt 安装或系统依赖不完整，见上面的 ❌。"
+            exit 1
+          }
+
+      - name: Configure (CMake)
+        run: |
+          # 同 x86：解码层也用 Qt 自带的 FFmpeg（7.1.3），否则会连带把系统 ffmpeg 6.1
+          # 的整套编解码栈（x265/aom/vpx/rav1e/codec2… 以及它拖来的系统 ICU）打进 AppImage，
+          # 体积直接翻倍。
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/gcc_arm64" \
+            -DQUEMUSIC_FFMPEG_USE_QT=ON
+
+      - name: Build
+        run: |
+          cmake --build build -j"$(nproc)"
+
+      # 用与 aqt 完全相同的一份 Qt 6.10.3 从源码编译 fcitx5 的 Qt6 输入法插件。
+      # Qt 的平台输入法插件只对 major 版本硬校验，用系统包（针对发行版自带 Qt 编译）
+      # 装进 6.10.3 运行时存在 ABI 风险 → 这里自己编一份，版本严格匹配。
+      # BUILD_ONLY_PLUGIN=ON：只编输入法插件，并把 fcitx5-qt 的公共代码（含 DBusAddons）
+      # 静态链接进插件，产物自包含。
+      - name: Build fcitx5 Qt6 input method plugin
+        run: |
+          git clone --depth 1 https://github.com/fcitx/fcitx5-qt.git fcitx5-qt
+          cmake -S fcitx5-qt -B fcitx5-qt/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/gcc_arm64" \
+            -DENABLE_QT4=OFF \
+            -DENABLE_QT5=OFF \
+            -DENABLE_QT6=ON \
+            -DBUILD_ONLY_PLUGIN=ON
+          cmake --build fcitx5-qt/build -j"$(nproc)"
+          find fcitx5-qt/build -name "libfcitx5platforminputcontextplugin*.so"
+
+      - name: Download linuxdeploy tools (aarch64)
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-aarch64.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-aarch64.AppImage
+          chmod +x linuxdeploy-aarch64.AppImage linuxdeploy-plugin-qt-aarch64.AppImage
+
+      # ========== 准备 AppDir，复制插件（不复制 Qt 库） ==========
+      - name: Prepare AppDir with extra plugins
+        run: |
+          mkdir -p AppDir/usr/share/applications
+          mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
+          mkdir -p AppDir/usr/plugins
+          mkdir -p AppDir/usr/lib
+
+          cp packaging/QueMusic.desktop AppDir/usr/share/applications/
+          cp resources/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png
+
+          QT_PLUGIN_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins"
+
+          # linuxdeploy-plugin-qt 是按「AppDir 内已有库 + 其依赖命中的 Qt 模块」来决定部署内容的，
+          # 平台类插件（platforms / xcbglintegrations / egldeviceintegrations）不保证会被带上，
+          # 所以这里按类别显式拷贝；各插件自身的 .so 依赖仍由 linuxdeploy 解析并补齐。
+
+          # ---- 1) platforms：X11(xcb) + Wayland ----
+          mkdir -p AppDir/usr/plugins/platforms
+          QXCB="$QT_PLUGIN_DIR/platforms/libqxcb.so"
+          [ -f "$QXCB" ] || { echo "!! 缺少 X11 平台插件: $QXCB"; exit 1; }
+          cp -a "$QXCB" AppDir/usr/plugins/platforms/
+          WAYLAND_COUNT=0
+          for p in "$QT_PLUGIN_DIR"/platforms/libqwayland*.so; do
+            [ -f "$p" ] || continue
+            cp -a "$p" AppDir/usr/plugins/platforms/
+            WAYLAND_COUNT=$((WAYLAND_COUNT + 1))
+          done
+          [ "$WAYLAND_COUNT" -gt 0 ] || {
+            echo "!! 找不到 Wayland 平台插件（Qt6.10 起该插件随 base 包的 qtbase 归档发布，"
+            echo "   文件名是 libqwayland.so，Qt5 才叫 libqwayland-generic.so）"; exit 1; }
+          echo "✅ 平台插件: xcb + ${WAYLAND_COUNT} 个 Wayland 插件"
+
+          # ---- 2) xcbglintegrations：X11/XWayland 下创建 OpenGL 上下文的关键 ----
+          # 缺了它 → 「QRhi 无法加载 OpenGL / 无法创建 OpenGL 上下文」直接闪退。
+          XCBGL="$QT_PLUGIN_DIR/xcbglintegrations"
+          [ -d "$XCBGL" ] || { echo "!! 缺少插件目录: $XCBGL"; exit 1; }
+          mkdir -p AppDir/usr/plugins/xcbglintegrations
+          cp -a "$XCBGL"/. AppDir/usr/plugins/xcbglintegrations/
+          echo "✅ xcbglintegrations: $(ls AppDir/usr/plugins/xcbglintegrations | tr '\n' ' ')"
+          [ -f AppDir/usr/plugins/xcbglintegrations/libqxcb-glx-integration.so ] || \
+            echo "⚠️  缺少 libqxcb-glx-integration.so，仅剩 EGL 集成"
+
+          # ---- 3) egldeviceintegrations：EGL 设备/GBM 集成（缺失只告警）----
+          if [ -d "$QT_PLUGIN_DIR/egldeviceintegrations" ]; then
+            mkdir -p AppDir/usr/plugins/egldeviceintegrations
+            cp -a "$QT_PLUGIN_DIR/egldeviceintegrations"/. AppDir/usr/plugins/egldeviceintegrations/
+            echo "✅ egldeviceintegrations 已拷贝"
+          fi
+
+          # ---- 4) fcitx5 输入法插件（上一步用同一份 Qt 源码编译，Qt 版本严格匹配）----
+          FOUND_FCITX="$(find fcitx5-qt/build -name 'libfcitx5platforminputcontextplugin*.so' -type f | head -n1)"
+          if [ -z "$FOUND_FCITX" ]; then
+            echo "!! 没找到源码编译的 fcitx5 输入法插件（缺它用户无法输入中文）"
+            echo "   请检查上一步 'Build fcitx5 Qt6 input method plugin' 的日志"
+            exit 1
+          fi
+          mkdir -p AppDir/usr/plugins/platforminputcontexts
+          cp "$FOUND_FCITX" AppDir/usr/plugins/platforminputcontexts/
+          echo "✅ fcitx5 输入法插件（源码编译）: $FOUND_FCITX"
+
+          # ---- 4.5) 顺带带上 Qt 官方的 ibus / compose 输入法插件（可选后端）----
+          # 用 ibus（GNOME 默认）的人，系统里那份 Qt6 ibus 插件是针对发行版 Qt 编译的，
+          # 与包内 Qt 6.10 ABI 不匹配；这里放一份同版本 Qt 的官方产物，
+          # 用户设 QT_IM_MODULE=ibus 才真的能用。依赖宿主 libibus-1.0.so.5（装了 ibus 就有）。
+          for p in libibusplatforminputcontextplugin.so libcomposeplatforminputcontextplugin.so; do
+            if [ -e "$QT_PLUGIN_DIR/platforminputcontexts/$p" ]; then
+              cp -a "$QT_PLUGIN_DIR/platforminputcontexts/$p" AppDir/usr/plugins/platforminputcontexts/
+              echo "✅ 已带上 $p（可选输入法后端）"
+            fi
+          done
+
+          # ---- 5) Wayland 客户端侧的 shell / 图形 / 装饰 子插件 ----
+          # 只有 platforms/libqwayland.so 是不够的：
+          #   wayland-shell-integration        → xdg-shell 协议（没有它窗口根本立不起来）
+          #   wayland-graphics-integration-client → EGL / dmabuf / Vulkan 客户端缓冲集成
+          #                                        （没有它 Wayland 下退回 shm 软渲染，等于没 GPU）
+          #   wayland-decoration-client        → 服务端窗口装饰兜底
+          for sub in wayland-shell-integration \
+                     wayland-decoration-client \
+                     wayland-graphics-integration-client; do
+            if [ -d "$QT_PLUGIN_DIR/$sub" ]; then
+              mkdir -p "AppDir/usr/plugins/$sub"
+              cp -a "$QT_PLUGIN_DIR/$sub"/. "AppDir/usr/plugins/$sub/"
+              echo "✅ $sub: $(ls -1 "AppDir/usr/plugins/$sub" | tr '\n' ' ')"
+            else
+              echo "⚠️  Qt 安装中无 $sub"
+            fi
+          done
+          ls AppDir/usr/plugins/wayland-graphics-integration-client/*.so > /dev/null 2>&1 || {
+            echo "!! 缺少 wayland-graphics-integration-client 插件，Wayland 下无法使用 OpenGL/EGL 渲染"
+            exit 1; }
+
+          # ---- 6) libQt6WaylandClient：被 libqwayland.so 运行时 dlopen，只靠 ldd 扫主程序抓不到 ----
+          WAYLAND_LIB="$HOME/Qt/6.10.3/gcc_arm64/lib/libQt6WaylandClient.so.6"
+          if [ -f "$WAYLAND_LIB" ]; then
+            cp -aL "$WAYLAND_LIB" AppDir/usr/lib/
+            echo "✅ libQt6WaylandClient 已拷入 AppDir"
+          else
+            echo "!! 找不到 $WAYLAND_LIB"; exit 1
+          fi
+          # Qt6 里已没有独立的 libQt6WaylandEglClientHwIntegration（Qt5 才有），存在就顺带带上
+          for f in "$HOME/Qt/6.10.3/gcc_arm64/lib"/libQt6Wayland*.so.6; do
+            [ -f "$f" ] || continue
+            cp -aL "$f" AppDir/usr/lib/
+          done
+
+          # 注意 1：不要手动把宿主系统的 libxcb*/libwayland*/libxkbcommon* 拷进 AppDir。
+          #   这些库必须与用户机器上的 X 服务/compositor 协议版本一致，打进 AppImage 反而会让
+          #   Wayland/X11 在新系统上直接不可用（linuxdeploy 有内置排除表，会自动跳过这类库）。
+          # 注意 2：libGL/libEGL/libGLX/libOpenGL 等图形驱动库同理，必须由用户机器提供。
+
+          echo "✅ AppDir preparation completed."
+
+      - name: Create custom AppRun script
+        run: |
+          cat > AppRun.sh << 'EOF'
+          #!/bin/bash
+          SELF=$(readlink -f "$0")
+          HERE=${SELF%/*}
+          export PATH="${HERE}/usr/bin/:${HERE}/bin/:${PATH:+:$PATH}"
+          export LD_LIBRARY_PATH="${HERE}/usr/lib/:${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="${HERE}/usr/plugins"
+          # Quick Controls 只带 Basic（其余风格与 QML 资源已在打包时裁掉）：
+          # 显式钉住，避免裸 import QtQuick.Controls 去加载包里不存在的风格。
+          export QT_QUICK_CONTROLS_STYLE="${QT_QUICK_CONTROLS_STYLE:-Basic}"
+          # 平台插件交给 Qt 自动判断：有 Wayland 就用 Wayland，否则回退 X11
+          # （如需强制 X11：QT_QPA_PLATFORM=xcb ./QueMusic-aarch64.AppImage）
+          # 图形后端：Linux 上 Qt 默认走 OpenGL；包内已带 xcbglintegrations。
+          # 若你的显卡/驱动不支持 OpenGL，可改用 Vulkan：
+          #   QSG_RHI_BACKEND=vulkan ./QueMusic-aarch64.AppImage
+          # 输入法：包里的 fcitx5 插件是 ENABLE_QT4=OFF 编出来的，注册 key 只有 "fcitx5"，
+          # 所以缺省值必须是 fcitx5（写 fcitx 会匹配不到插件 → 无法输入中文）。
+          # 用 ibus 的话自己 QT_IM_MODULE=ibus（包内已带官方 ibus 插件）。
+          export QT_IM_MODULE="${QT_IM_MODULE:-fcitx5}"
+          export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+          export GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx5}"
+          export SDL_IM_MODULE="${SDL_IM_MODULE:-fcitx5}"
+          # 分数缩放（125%/150%）：Qt6 默认把缩放系数取整，会导致窗口忽大忽小
+          export QT_SCALE_FACTOR_ROUNDING_POLICY="${QT_SCALE_FACTOR_ROUNDING_POLICY:-PassThrough}"
+          exec "${HERE}/usr/bin/QueMusic" "$@"
+          EOF
+          chmod +x AppRun.sh
+
+      # ========== 打包 AppImage ==========
+      - name: Package AppImage
+        run: |
+          export LD_LIBRARY_PATH="$HOME/Qt/6.10.3/gcc_arm64/lib:$LD_LIBRARY_PATH"
+          export QMAKE="$HOME/Qt/6.10.3/gcc_arm64/bin/qmake"
+          export QT_QMAKE_EXECUTABLE="$QMAKE"
+          export QML_SOURCES_PATHS="$(pwd)"
+          export EXTRA_QT_MODULES="multimedia;sql;shadertools"
+          export QT_QPA_PLATFORM=minimal
+          # --plugin qt 时 linuxdeploy 会再去启动 linuxdeploy-plugin-qt（它自己也是个 AppImage）。
+          # 默认走 FUSE 挂载，runner/容器里 FUSE 不可用就会报 "Could not run plugin"；
+          # 设这个变量让子 AppImage 统一「解包再执行」，与给 linuxdeploy 的
+          # --appimage-extract-and-run 一个道理。
+          export APPIMAGE_EXTRACT_AND_RUN=1
+
+          # 删除 AppDir 中可能遗留的旧 Qt 库（避免版本冲突）。
+          # 例外：libQt6Wayland* 是上一步显式部署的（libqwayland.so 运行时 dlopen，
+          # 单纯扫主程序依赖抓不到），必须保留，否则 Wayland 下一启动就
+          # "Cannot load library libQt6WaylandClient.so.6"。
+          find AppDir/usr/lib -maxdepth 1 -name 'libQt6*.so*' ! -name 'libQt6Wayland*' -delete 2>/dev/null || true
+
+          # 在 Qt 插件目录中删除不需要的 SQL 驱动，只保留 sqlite
+          QT_PLUGIN_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins/sqldrivers"
+          if [ -d "$QT_PLUGIN_DIR" ]; then
+            cd "$QT_PLUGIN_DIR"
+            for f in libqsql*.so; do
+              if [ "$f" != "libqsqlite.so" ] && [ -f "$f" ]; then
+                rm -f "$f"
+                echo "Removed $f"
+              fi
+            done
+            cd -
+          fi
+
+          # 删掉 Qt 的 GStreamer 媒体后端（#4 就是这么挂的）：
+          # 本项目音频走自带的 FFmpeg 解码层 + QAudioSink，不用 Qt Multimedia 的媒体插件，
+          # 而 libgstreamermediaplugin.so 依赖 libgst* 一串库，runner 上没装 gstreamer 时
+          # linuxdeploy-plugin-qt 直接
+          #   ERROR: Could not find dependency: libgstpbutils-1.0.so.0（exit 1）
+          # 把打包搞挂。ffmpeg 媒体后端保留（它依赖 Qt 自带的 libav*，能正常解析）。
+          MULTI_DIR="$HOME/Qt/6.10.3/gcc_arm64/plugins/multimedia"
+          rm -f "$MULTI_DIR/libgstreamermediaplugin.so"
+          echo "multimedia 插件: $(ls -1 "$MULTI_DIR" 2>/dev/null | tr '\n' ' ')"
+
+          # Quick Controls 只留 Basic（连带 QML 资源一起删，和 x86 流程同一策略）：
+          # 本项目 QML 全是显式 import QtQuick.Controls.Basic，但 linuxdeploy-plugin-qt
+          # 会把 QtQuick/Controls 整个模块（含 5 套风格）搬进 AppImage，约 15~20MB 解压。
+          ARM_QT="$HOME/Qt/6.10.3/gcc_arm64"
+          QC="$ARM_QT/qml/QtQuick/Controls"
+          if [ -d "$QC" ]; then
+            # designer 是 QML Designer 的元数据，运行期用不到。
+            for style in Material Universal Imagine Fusion FluentWinUI3 Windows macOS iOS designer; do
+              if [ -d "$QC/$style" ]; then
+                rm -rf "$QC/$style"
+                echo "  已删除 QML 风格: $style"
+              fi
+            done
+            for lib in QuickControls2Material QuickControls2MaterialStyleImpl \
+                       QuickControls2Universal QuickControls2UniversalStyleImpl \
+                       QuickControls2Imagine QuickControls2ImagineStyleImpl \
+                       QuickControls2Fusion QuickControls2FusionStyleImpl \
+                       QuickControls2FluentWinUI3 QuickControls2FluentWinUI3StyleImpl; do
+              rm -f "$ARM_QT/lib/libQt6${lib}.so"* 2>/dev/null || true
+            done
+            echo "Quick Controls 保留: $(ls -1 "$QC" | tr '\n' ' ')"
+          fi
+
+          # 运行 linuxdeploy，它会自动部署所有依赖（包括 Qt 库和插件依赖）
+          # --exclude-library：补 linuxdeploy 内置排除表没覆盖到的宿主库。
+          # 它会顺着 wayland-egl 缓冲集成插件把宿主图形栈也拷进包：
+          #   libwayland-egl.so.1 必须与宿主 Mesa/EGL 匹配，
+          #   libvulkan.so.1 是宿主的 loader+ICD，打进包反而会让 Vulkan 失效。
+          ./linuxdeploy-aarch64.AppImage --appimage-extract-and-run \
+            --appdir AppDir \
+            --executable build/bin/QueMusic \
+            --desktop-file AppDir/usr/share/applications/QueMusic.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/quemusic.png \
+            --plugin qt \
+            --custom-apprun AppRun.sh \
+            --exclude-library libwayland-egl.so.1 \
+            --exclude-library libvulkan.so.1 \
+            --output appimage
+
+          mv QueMusic-*.AppImage QueMusic-aarch64.AppImage 2>/dev/null || true
+          ls -la QueMusic-*.AppImage
+
+      # 校验门禁：关键插件必须真的在包里，缺任何一个用户侧就是
+      # 「OpenGL 闪退」「Wayland 缩放异常」或「无法输入中文」，所以这里直接让 CI 失败
+      - name: Verify AppImage contents
+        run: |
+          file QueMusic-aarch64.AppImage
+          ./QueMusic-aarch64.AppImage --appimage-extract > /dev/null
+          MISSING=0
+          check() {
+            if ls $2 > /dev/null 2>&1; then
+              echo "✅ $1"
+            else
+              echo "❌ 缺少 $1（无匹配: $2）"
+              MISSING=1
+            fi
+          }
+          warn() {
+            if ls $2 > /dev/null 2>&1; then
+              echo "✅ $1"
+            else
+              echo "⚠️  缺少 $1（无匹配: $2）"
+            fi
+          }
+          # 先确认产物真的是 aarch64，别把 x86 包当 arm 包发出去
+          check "可执行文件存在"           "squashfs-root/usr/bin/QueMusic"
+          case "$(file -b squashfs-root/usr/bin/QueMusic)" in
+            *aarch64*|*ARM\ aarch64*) echo "✅ 二进制确认为 aarch64" ;;
+            *) echo "❌ 二进制不是 aarch64：$(file -b squashfs-root/usr/bin/QueMusic)"; MISSING=1 ;;
+          esac
+          check "X11 平台插件 (libqxcb)"   "squashfs-root/usr/plugins/platforms/libqxcb.so"
+          check "Wayland 平台插件"         "squashfs-root/usr/plugins/platforms/libqwayland*.so"
+          check "X11 OpenGL 集成 (GLX)"    "squashfs-root/usr/plugins/xcbglintegrations/libqxcb-glx-integration.so"
+          check "fcitx5 输入法插件"        "squashfs-root/usr/plugins/platforminputcontexts/*fcitx5*.so"
+          warn  "ibus 输入法插件（可选）"   "squashfs-root/usr/plugins/platforminputcontexts/libibusplatforminputcontextplugin.so"
+          check "SQLite 驱动"              "squashfs-root/usr/plugins/sqldrivers/libqsqlite.so"
+          warn  "X11 EGL 集成"             "squashfs-root/usr/plugins/xcbglintegrations/libqxcb-egl-integration.so"
+          warn  "Wayland 客户端库"         "squashfs-root/usr/lib/libQt6WaylandClient.so*"
+          warn  "Wayland EGL 客户端集成"   "squashfs-root/usr/lib/libQt6WaylandEglClientHwIntegration.so*"
+
+          # 宿主提供的图形/compositor 库不该出现在包里
+          for bad in libGL.so* libEGL.so* libGLX.so* libOpenGL.so* libwayland-client.so* libwayland-egl.so*; do
+            if ls squashfs-root/usr/lib/$bad > /dev/null 2>&1; then
+              echo "⚠️  包内含宿主驱动库 $bad（可能导致部分发行版上 OpenGL/Wayland 失效）"
+            fi
+          done
+
+          # Quick Controls 只该有 Basic 一套（其余风格在裁剪步骤已从 Qt 目录删除）
+          check "Quick Controls 基础模块"   "squashfs-root/usr/qml/QtQuick/Controls/qmldir"
+          check "Quick Controls Basic 风格" "squashfs-root/usr/qml/QtQuick/Controls/Basic/qmldir"
+          BAD_STYLE=0
+          for style in Material Universal Imagine Fusion FluentWinUI3; do
+            if [ -e "squashfs-root/usr/qml/QtQuick/Controls/$style" ] \
+               || ls squashfs-root/usr/lib/libQt6QuickControls2${style}.so* > /dev/null 2>&1; then
+              echo "❌ 包里不该有 Quick Controls 风格 $style（裁剪步骤失效？）"
+              BAD_STYLE=1; MISSING=1
+            fi
+          done
+          if [ "$BAD_STYLE" -eq 0 ]; then
+            echo "✅ 非 Basic 的 Quick Controls 风格已裁掉"
+          fi
+
+          # 只应有一套 ffmpeg（Qt 自带的 7.1.3 = libavcodec.so.61）。
+          # 冒出第二套（系统 6.1 的 .so.60）说明 Configure 没带 -DQUEMUSIC_FFMPEG_USE_QT=ON，
+          # 会把整套系统编解码栈 + 系统 ICU 一起打进包，体积翻倍。
+          AV_VERS="$(ls -1 squashfs-root/usr/lib 2>/dev/null | grep -oE '^libavcodec\.so\.[0-9]+' | sort -u | tr '\n' ' ')"
+          if [ "$(echo $AV_VERS | wc -w)" -le 1 ]; then
+            echo "✅ 只有一套 ffmpeg：${AV_VERS:-（无）}"
+          else
+            echo "❌ 包里出现多套 ffmpeg（$AV_VERS）：确认 Configure 带了 -DQUEMUSIC_FFMPEG_USE_QT=ON"
+            MISSING=1
+          fi
+          exit $MISSING
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QueMusic-aarch64.AppImage
+          path: QueMusic-aarch64.AppImage
+
+      # 与 build-macos.yml 同款写法：只在「打 tag」时执行，自动挂到该 tag 的 Release。
+      # action-gh-release 自带「Release 不存在就创建、已存在就追加文件」，
+      # 所以和 x86 / macOS 等 workflow 同时跑同一个 tag 也不会互相冲突。
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: QueMusic-aarch64.AppImage
+          generate_release_notes: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
