@@ -8,9 +8,12 @@ function(qt_deploy_runtime target)
         # 没有 windeployqt）时，必须用宿主 x64 的 windeployqt，并用 --qtpaths 指向目标 kit，
         # 否则会按宿主 x64 架构部署出错误的运行库。调用方通过下面两个缓存变量注入。
         set(_windeployqt_extra_args)
-        if(QUEMUSIC_WINDEPLOYQT_EXECUTABLE AND QUEMUSIC_QT_PATHS_FILE)
+        if(QUEMUSIC_WINDEPLOYQT_EXECUTABLE)
+            # 交叉编译：windeployqt 由调用方显式指定（目标 kit 的宿主版或宿主 kit 的版本）
             set(WINDEPLOYQT_EXECUTABLE "${QUEMUSIC_WINDEPLOYQT_EXECUTABLE}")
-            list(APPEND _windeployqt_extra_args --qtpaths "${QUEMUSIC_QT_PATHS_FILE}")
+            if(QUEMUSIC_QT_PATHS_FILE)
+                list(APPEND _windeployqt_extra_args --qtpaths "${QUEMUSIC_QT_PATHS_FILE}")
+            endif()
         else()
             find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
         endif()
