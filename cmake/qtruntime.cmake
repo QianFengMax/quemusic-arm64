@@ -4,7 +4,16 @@ function(qt_deploy_runtime target)
     get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
 
     if(WIN32)
-        find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
+        # 交叉编译（如 Windows ARM64：Qt 仅提供 win64_msvc2022_arm64_cross_compiled，目标 kit 里
+        # 没有 windeployqt）时，必须用宿主 x64 的 windeployqt，并用 --qtpaths 指向目标 kit，
+        # 否则会按宿主 x64 架构部署出错误的运行库。调用方通过下面两个缓存变量注入。
+        set(_windeployqt_extra_args)
+        if(QUEMUSIC_WINDEPLOYQT_EXECUTABLE AND QUEMUSIC_QT_PATHS_FILE)
+            set(WINDEPLOYQT_EXECUTABLE "${QUEMUSIC_WINDEPLOYQT_EXECUTABLE}")
+            list(APPEND _windeployqt_extra_args --qtpaths "${QUEMUSIC_QT_PATHS_FILE}")
+        else()
+            find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
+        endif()
 
         if(WINDEPLOYQT_EXECUTABLE)
             # --no-opengl-sw 不部署软件 OpenGL；--no-translations 工程无 QTranslator
@@ -13,6 +22,7 @@ function(qt_deploy_runtime target)
                         --qmldir "${CMAKE_CURRENT_SOURCE_DIR}"
                         --no-opengl-sw
                         --no-translations
+                        ${_windeployqt_extra_args}
                         "$<TARGET_FILE:${target}>"
                 COMMENT "[qt_deploy_runtime] Deploying Qt runtime (windeployqt)")
 

@@ -1,0 +1,233 @@
+# Windows ARM64 (WoA) 打包：MSVC 交叉编译
+#   * 目标工具链：Qt win64_msvc2022_arm64_cross_compiled（Qt 官方仅提供交叉版，无原生 ARM64 kit）
+#     + 宿主 x64 Qt 提供 windeployqt / qsb / qmlimportscanner 等 host 工具
+#   * VS2022 生成器 -A ARM64；windeployqt 用宿主 x64 + --qtpaths 指向 ARM64 kit 部署正确架构
+#   * 版本号唯一来源：根 CMakeLists.txt 的 project(QueMusic VERSION x.y.z ...)
+name: Build Windows ARM64 (MSVC cross)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - win-arm64
+    tags:
+      - "v*-arm64"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-arm64:
+    runs-on: windows-latest
+    env:
+      QT_VER: "6.10.3"
+      QT_DIR: "D:/Qt"
+      ARM_ARCH: win64_msvc2022_arm64_cross_compiled
+      HOST_ARCH: win64_msvc2022_64
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install aqtinstall (pinned for Qt >= 6.10 repo layout)
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check "git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b"
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall failed" }
+          aqt --version
+          if ($LASTEXITCODE -ne 0) { throw "aqt not runnable" }
+
+      - name: Install Qt (target ARM64 cross kit + host x64 kit)
+        shell: pwsh
+        run: |
+          # 目标 kit：ARM64 交叉版；基础包已含 qtbase/qtdeclarative/qtquickcontrols2/qtqml/qtquick 等
+          aqt install-qt windows desktop $env:QT_VER $env:ARM_ARCH -O $env:QT_DIR -m qtmultimedia qtshadertools qt5compat
+          if ($LASTEXITCODE -ne 0) { throw "aqt target(arm64) install failed" }
+          # 宿主 kit：提供 windeployqt(qtbase)、qsb(qtshadertools)、qmlimportscanner/qmlcachegen(qtdeclarative)
+          aqt install-qt windows desktop $env:QT_VER $env:HOST_ARCH -O $env:QT_DIR -m qtshadertools
+          if ($LASTEXITCODE -ne 0) { throw "aqt host(x64) install failed" }
+
+      - name: Locate Qt kits (target arm64 vs host x64)
+        shell: pwsh
+        run: |
+          $cfgs = Get-ChildItem -Path $env:QT_DIR -Recurse -Filter Qt6Config.cmake -ErrorAction SilentlyContinue
+          if (-not $cfgs) {
+            Get-ChildItem $env:QT_DIR -Recurse -Depth 4 -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+            throw "No Qt6Config.cmake found under $env:QT_DIR"
+          }
+          $target = $null; $hostKit = $null
+          foreach ($c in $cfgs) {
+            $prefix = $c.FullName -replace '[/\\]lib[/\\]cmake[/\\]Qt6[/\\]Qt6Config\.cmake$', ''
+            if ($prefix -eq $c.FullName) { continue }
+            if (Test-Path "$prefix\bin\windeployqt.exe") { $hostKit = $prefix } else { $target = $prefix }
+          }
+          if (-not $target)  { throw "Could not identify ARM64 target kit (none without windeployqt)" }
+          if (-not $hostKit) { throw "Could not identify host x64 kit (none with windeployqt)" }
+          if (-not (Test-Path "$target\bin\qtpaths.bat")) { throw "target kit missing bin/qtpaths.bat: $target" }
+          foreach ($need in @(
+              "lib\cmake\Qt6Core\Qt6CoreConfig.cmake",
+              "lib\cmake\Qt6Multimedia\Qt6MultimediaConfig.cmake",
+              "lib\cmake\Qt6ShaderTools\Qt6ShaderToolsConfig.cmake")) {
+            if (-not (Test-Path "$target\$need")) { throw "target kit incomplete: $need" }
+          }
+          if (-not (Test-Path "$hostKit\bin\windeployqt.exe")) { throw "host kit missing windeployqt" }
+          Write-Host "TARGET_KIT=$target"
+          Write-Host "HOST_KIT=$hostKit"
+          echo "TARGET_KIT=$target" | Out-File -Append $env:GITHUB_ENV
+          echo "HOST_KIT=$hostKit" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Set up MSVC tooling (x64 host tools for dumpbin/lib)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Build zlib (ARM64 static)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git zlib-src
+          if ($LASTEXITCODE -ne 0) { throw "clone zlib failed" }
+          cmake -S zlib-src -B zlib-build -G "Visual Studio 17 2022" -A ARM64 `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\zlib-install"
+          if ($LASTEXITCODE -ne 0) { throw "zlib configure failed" }
+          cmake --build zlib-build --config Release --target install
+          if ($LASTEXITCODE -ne 0) { throw "zlib build/install failed" }
+          # 保证 lib 目录里有一个名为 zlib.lib 的静态库（供 find_library NAMES z zlib zlib1 命中）
+          $libdir = "$env:GITHUB_WORKSPACE\zlib-install\lib"
+          if (Test-Path "$libdir\zlibstatic.lib" -and -not (Test-Path "$libdir\zlib.lib")) {
+            Copy-Item "$libdir\zlibstatic.lib" "$libdir\zlib.lib" -Force
+          }
+          Write-Host "--- zlib-install ---"
+          Get-ChildItem "$env:GITHUB_WORKSPACE\zlib-install" -Recurse -File | Select-Object -ExpandProperty FullName
+          echo "ZLIB_ROOT=$env:GITHUB_WORKSPACE\zlib-install" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Generate FFmpeg MSVC import libs (ARM64)
+        shell: pwsh
+        run: |
+          # 仓库 ffmpeg/lib 里是 MinGW 的 .dll.a，MSVC 无法链接；从 ARM64 Qt kit 的 av*.dll 现场生成 MSVC .lib
+          $arm = $env:TARGET_KIT
+          $root = "$env:GITHUB_WORKSPACE\ffmpeg-msvc"
+          New-Item -ItemType Directory -Force -Path "$root\lib","$root\include" | Out-Null
+          Copy-Item "ffmpeg\include\*" "$root\include" -Recurse -Force
+          $maps = [ordered]@{ "avcodec-61"="avcodec"; "avformat-61"="avformat"; "avutil-59"="avutil"; "swresample-5"="swresample" }
+          $tmp = Join-Path $env:RUNNER_TEMP "ffdef"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          foreach ($k in $maps.Keys) {
+            $dll = Join-Path "$arm\bin" "$k.dll"
+            if (-not (Test-Path $dll)) { throw "missing $dll (is qtmultimedia installed for arm64?)" }
+            $exp = & dumpbin /nologo /exports $dll
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $dll" }
+            $defLines = New-Object System.Collections.Generic.List[string]
+            $defLines.Add("LIBRARY `"$k.dll`"")
+            $defLines.Add("EXPORTS")
+            $inTable = $false
+            foreach ($l in $exp) {
+              if ($l -match '\bordinal\s+hint\s+RVA\s+name') { $inTable = $true; continue }
+              if ($inTable) {
+                if ($l -match '^\s*Summary') { break }
+                if ($l -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') {
+                  $defLines.Add("  " + $Matches[1])
+                }
+              }
+            }
+            $def = Join-Path $tmp "$k.def"
+            Set-Content -Path $def -Value $defLines -Encoding ASCII
+            & lib /nologo "/def:$def" "/machine:ARM64" "/out:$root\lib\$($maps[$k]).lib"
+            if ($LASTEXITCODE -ne 0) { throw "lib gen failed for $k" }
+          }
+          Write-Host "--- ffmpeg-msvc\lib ---"
+          Get-ChildItem "$root\lib" | Select-Object Name, Length
+          echo "QUEMUSIC_FFMPEG_ROOT=$root" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Configure (CMake, VS2022 -A ARM64)
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A ARM64 `
+            -DCMAKE_PREFIX_PATH="$env:TARGET_KIT" `
+            -DQT_HOST_PATH="$env:HOST_KIT" `
+            -DZLIB_ROOT="$env:ZLIB_ROOT" `
+            -DZLIB_USE_STATIC_LIBS=ON `
+            -DQUEMUSIC_FFMPEG_ROOT="$env:QUEMUSIC_FFMPEG_ROOT" `
+            -DQUEMUSIC_QML_LINT=OFF `
+            -DQUEMUSIC_WINDEPLOYQT_EXECUTABLE="$env:HOST_KIT\bin\windeployqt.exe" `
+            -DQUEMUSIC_QT_PATHS_FILE="$env:TARGET_KIT\bin\qtpaths.bat"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+
+      - name: Verify ARM64 binary
+        shell: pwsh
+        run: |
+          $exe = "build\bin\Release\QueMusic.exe"
+          if (-not (Test-Path $exe)) {
+            Get-ChildItem build\bin -Recurse -Filter QueMusic.exe | Select-Object -ExpandProperty FullName
+            throw "QueMusic.exe not produced at $exe"
+          }
+          $m = (& dumpbin /nologo /headers $exe) | Select-String -Pattern 'machine \('
+          Write-Host $m
+          if ("$m" -notmatch 'ARM64') { throw "QueMusic.exe is not ARM64: $m" }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Extract version
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -match 'project\s*\(\s*QueMusic\s+VERSION\s+(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+            echo "APP_VERSION=$version" | Out-File -Append $env:GITHUB_ENV
+            Write-Host "version: $version"
+          } else {
+            throw "cannot extract version from CMakeLists.txt"
+          }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) { throw "APP_VERSION empty" }
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = (Get-ChildItem 'C:\Program Files*\Inno Setup*\ISCC.exe' | Select-Object -First 1).FullName }
+          $buildBin = Join-Path (Get-Location).Path 'build\bin\Release'
+          & $iscc "/DBuildDir=$buildBin" "/DMyAppVersion=$env:APP_VERSION" 'packaging\windows\QueMusic.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem dist\*.exe | Select-Object Name, Length
+
+      - name: Signature summary
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem build\bin\Release\QueMusic.exe) + @(Get-ChildItem dist\*.exe -ErrorAction SilentlyContinue)
+          $lines = foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            "{0}: {1}" -f $f.Name, $sig.Status
+          }
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QueMusic-windows-arm64
+          path: |
+            build/bin/Release/QueMusic.exe
+            dist/*.exe
+
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.exe
+          generate_release_notes: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
