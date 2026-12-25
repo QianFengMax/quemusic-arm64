@@ -94,7 +94,7 @@ jobs:
           cmake --build zlib-build --target install
           if ($LASTEXITCODE -ne 0) { throw "zlib build/install failed" }
           $libdir = "$env:GITHUB_WORKSPACE\zlib-install\lib"
-          if (Test-Path "$libdir\zlibstatic.lib" -and -not (Test-Path "$libdir\zlib.lib")) {
+          if ((Test-Path "$libdir\zlibstatic.lib") -and (-not (Test-Path "$libdir\zlib.lib"))) {
             Copy-Item "$libdir\zlibstatic.lib" "$libdir\zlib.lib" -Force
           }
           Write-Host "--- zlib-install ---"
