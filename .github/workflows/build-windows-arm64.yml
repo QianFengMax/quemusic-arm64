@@ -53,39 +53,45 @@ jobs:
           aqt install-qt windows desktop $env:QT_VER $env:HOST_ARCH -O $env:QT_DIR -m qtshadertools
           if ($LASTEXITCODE -ne 0) { throw "aqt host(x64) install failed" }
 
-      - name: Locate Qt kits (target arm64 vs host x64)
+      # 必须先有 dumpbin/lib（x64 宿主工具）才能按 PE 架构区分 ARM64 目标 kit 与 x64 宿主 kit
+      - name: Set up MSVC tooling (x64 host tools: dumpbin/lib)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Locate Qt kits (ARM64 target vs x64 host) by Qt6Core.dll machine
         shell: pwsh
         run: |
-          $cfgs = Get-ChildItem -Path $env:QT_DIR -Recurse -Filter Qt6Config.cmake -ErrorAction SilentlyContinue
-          if (-not $cfgs) {
-            Get-ChildItem $env:QT_DIR -Recurse -Depth 4 -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-            throw "No Qt6Config.cmake found under $env:QT_DIR"
-          }
+          $cores = Get-ChildItem -Path $env:QT_DIR -Recurse -Filter Qt6Core.dll -ErrorAction SilentlyContinue |
+                   Where-Object { $_.FullName -match '\\bin\\Qt6Core\.dll$' }
+          if (-not $cores) { throw "No bin\Qt6Core.dll found under $env:QT_DIR" }
           $target = $null; $hostKit = $null
-          foreach ($c in $cfgs) {
-            $prefix = $c.FullName -replace '[/\\]lib[/\\]cmake[/\\]Qt6[/\\]Qt6Config\.cmake$', ''
-            if ($prefix -eq $c.FullName) { continue }
-            if (Test-Path "$prefix\bin\windeployqt.exe") { $hostKit = $prefix } else { $target = $prefix }
+          foreach ($core in $cores) {
+            $mline = ((& dumpbin /nologo /headers $core.FullName) | Select-String -Pattern 'machine \(' | Select-Object -First 1)
+            $arch = if ("$mline" -match 'ARM64') { 'arm64' } elseif ("$mline" -match 'x64' -or "$mline" -match 'AMD64') { 'x64' } else { 'unknown' }
+            $binDir = Split-Path $core.FullName -Parent
+            $prefix = Split-Path $binDir -Parent
+            Write-Host ("kit: {0} | Qt6Core.dll arch={1} | {2}" -f $prefix, $arch, "$mline")
+            if ($arch -eq 'arm64') { $target = $prefix } elseif ($arch -eq 'x64') { $hostKit = $prefix }
           }
-          if (-not $target)  { throw "Could not identify ARM64 target kit (none without windeployqt)" }
-          if (-not $hostKit) { throw "Could not identify host x64 kit (none with windeployqt)" }
-          if (-not (Test-Path "$target\bin\qtpaths.bat")) { throw "target kit missing bin/qtpaths.bat: $target" }
+          if (-not $target)  { throw "Could not identify ARM64 target kit (no bin\Qt6Core.dll with machine ARM64)" }
+          if (-not $hostKit) { throw "Could not identify x64 host kit (no bin\Qt6Core.dll with machine x64)" }
           foreach ($need in @(
               "lib\cmake\Qt6Core\Qt6CoreConfig.cmake",
               "lib\cmake\Qt6Multimedia\Qt6MultimediaConfig.cmake",
               "lib\cmake\Qt6ShaderTools\Qt6ShaderToolsConfig.cmake")) {
             if (-not (Test-Path "$target\$need")) { throw "target kit incomplete: $need" }
           }
-          if (-not (Test-Path "$hostKit\bin\windeployqt.exe")) { throw "host kit missing windeployqt" }
+          if (-not (Test-Path "$hostKit\bin\windeployqt.exe")) { throw "host kit missing windeployqt: $hostKit" }
+          $qtpaths = Join-Path $target 'bin\qtpaths.bat'
+          if (-not (Test-Path $qtpaths)) { $qtpaths = Join-Path $target 'bin\qtpaths.exe' }
+          if (-not (Test-Path $qtpaths)) { throw "target kit missing bin/qtpaths(.bat/.exe): $target" }
           Write-Host "TARGET_KIT=$target"
           Write-Host "HOST_KIT=$hostKit"
+          Write-Host "QTPATHS=$qtpaths"
           echo "TARGET_KIT=$target" | Out-File -Append $env:GITHUB_ENV
           echo "HOST_KIT=$hostKit" | Out-File -Append $env:GITHUB_ENV
-
-      - name: Set up MSVC tooling (x64 host tools for dumpbin/lib)
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
+          echo "QTPATHS=$qtpaths" | Out-File -Append $env:GITHUB_ENV
 
       - name: Build zlib (ARM64 static)
         shell: pwsh
@@ -156,7 +162,7 @@ jobs:
             -DQUEMUSIC_FFMPEG_ROOT="$env:QUEMUSIC_FFMPEG_ROOT" `
             -DQUEMUSIC_QML_LINT=OFF `
             -DQUEMUSIC_WINDEPLOYQT_EXECUTABLE="$env:HOST_KIT\bin\windeployqt.exe" `
-            -DQUEMUSIC_QT_PATHS_FILE="$env:TARGET_KIT\bin\qtpaths.bat"
+            -DQUEMUSIC_QT_PATHS_FILE="$env:QTPATHS"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build
