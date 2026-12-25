@@ -54,7 +54,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "aqt host(x64) install failed" }
 
       # 必须先有 dumpbin/lib（x64 宿主工具）才能按 PE 架构区分 ARM64 目标 kit 与 x64 宿主 kit
-      - name: Set up MSVC tooling (x64 host tools: dumpbin/lib)
+      - name: Set up MSVC tooling (x64 host tools - dumpbin/lib)
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: amd64
